@@ -37,9 +37,12 @@ void DevNozzleRack::SendReadingFinished()
 
 bool DevNozzleRack::IsDirectConnectedRack() const
 {
-    // Direct-connected racks report a positive type in "info2". Type AB (0) is the H2C-style rack,
-    // and a report without "info2" (type -1) is not a direct-connected rack.
-    return m_rack_type > 0;
+    // Type AB (0) is the H2C-style rack; direct-connected racks report a positive type.
+    if (m_rack_type >= 0)
+        return m_rack_type > 0;
+    // Reports without "info2": recognise the P3C by model.
+    const MachineObject* owner = m_nozzle_system ? m_nozzle_system->GetOwner() : nullptr;
+    return owner && owner->printer_type == "N11";
 }
 
 DevNozzle DevNozzleRack::GetNozzle(int idx) const
