@@ -3881,6 +3881,9 @@ void SelectMachineDialog::on_refresh(wxCommandEvent &event)
     BOOST_LOG_TRIVIAL(info) << "m_printer_last_select: on_refresh";
     show_status(PrintDialogStatus::PrintStatusRefreshingMachineList);
     m_pull_filament_pending = true;
+    // The nozzle-mapping errors ask the user to refresh: drop the cached answer so it is requested again.
+    clear_nozzle_mapping();
+    s_nozzle_mapping_last_request_time = 0;
     update_user_machine_list();
 }
 
@@ -6516,6 +6519,10 @@ bool SelectMachineDialog::Show(bool show)
 void SelectMachineDialog::show_init() {
     m_ams_mapping_result.clear();
     m_pull_filament_pending = true;
+    // The printer's nozzle mapping is cached on the machine and belongs to the job it was asked for:
+    // ask again for every send, so the answer for an earlier job (or an earlier printer state) is not reused.
+    clear_nozzle_mapping();
+    s_nozzle_mapping_last_request_time = 0;
 }
 
 SelectMachineDialog::~SelectMachineDialog()
