@@ -4672,6 +4672,8 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
             size_t finished_objects = 0;
             print_object_instance_sequential_active = first_has_extrude_print_object;
             const PrintObject *prev_object = (*print_object_instance_sequential_active)->print_object;
+            // The ordering is planned once, for all copies of its object: planning it twice would prime twice.
+            bool tool_ordering_primed = false;
             for (; print_object_instance_sequential_active != print_object_instances_ordering.end(); ++ print_object_instance_sequential_active) {
                 const PrintObject &object = *(*print_object_instance_sequential_active)->print_object;
                 if (&object != prev_object || tool_ordering.first_extruder() != final_extruder_id) {
@@ -4684,6 +4686,7 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
                         tool_ordering = ToolOrdering(object, final_extruder_id);
                         tool_ordering.sort_and_build_data(object, final_extruder_id);
                     }
+                    tool_ordering_primed = false;
                     unsigned int new_extruder_id = tool_ordering.first_extruder();
                     if (new_extruder_id == (unsigned int)-1)
                         // Skip this object.
@@ -4691,6 +4694,11 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
                     initial_extruder_id = new_extruder_id;
                     final_extruder_id   = tool_ordering.last_extruder();
                     assert(final_extruder_id != (unsigned int)-1);
+                }
+                // The first object can reuse the ordering found while looking for the initial filament.
+                if (! tool_ordering_primed) {
+                    print.plan_prime_into_infill(tool_ordering, &object);
+                    tool_ordering_primed = true;
                 }
                 print.throw_if_canceled();
                 this->set_origin(unscale((*print_object_instance_sequential_active)->shift));
@@ -7297,6 +7305,7 @@ LayerResult GCode::process_layer(
                                 }
                             }
                             printing_extruders.clear();
+                            bool has_primed_fills = false;
                             if (is_anything_overridden && use_overrides) {
                                 entity_overrides = const_cast<LayerTools&>(layer_tools).wiping_extrusions().get_extruder_overrides(overrides_key, layer_to_print.original_object, correct_extruder_id, layer_to_print.object()->instances().size());
                                 if (entity_overrides == nullptr) {
@@ -7304,7 +7313,11 @@ LayerResult GCode::process_layer(
                                 } else {
                                     printing_extruders.reserve(entity_overrides->size());
                                     for (int extruder : *entity_overrides)
-                                        printing_extruders.emplace_back(extruder >= 0 ?
+                                        // A copy printed as a primed fill is added below.
+                                        if (extruder == WipingExtrusions::PRINTED_AS_PRIMED_FILL)
+                                            has_primed_fills = true;
+                                        else
+                                            printing_extruders.emplace_back(extruder >= 0 ?
                                             // at least one copy is overridden to use this extruder
                                             extruder :
                                             // at least one copy would normally be printed with this extruder (see get_extruder_overrides function for explanation)
@@ -7315,8 +7328,9 @@ LayerResult GCode::process_layer(
                                 printing_extruders.emplace_back(correct_extruder_id);
                             }
 
-                            // Now we must add this extrusion into the by_extruder map, once for each extruder that will print it.
-                            for (unsigned int extruder : printing_extruders) {
+                            // Adds the extrusions to the island of current_extrusions, for one extruder that prints them.
+                            const auto add_to_island = [&](unsigned int extruder, const ExtrusionEntityCollection *to_print,
+                                                            const WipingExtrusions::ExtruderPerCopy *to_print_overrides) {
                                 std::vector<ObjectByExtruder::Island> &islands = object_islands_by_extruder(
                                     by_extruder,
                                     extruder,
@@ -7328,11 +7342,25 @@ LayerResult GCode::process_layer(
                                     if (last || point_inside_surface(island_idx, current_extrusions->first_point())) {
                                         if (islands[island_idx].by_region.empty())
                                             islands[island_idx].by_region.assign(print.num_print_regions(), ObjectByExtruder::Island::Region());
-                                        islands[island_idx].by_region[region.print_region_id()].append(entity_type, current_extrusions, entity_overrides);
+                                        islands[island_idx].by_region[region.print_region_id()].append(entity_type, to_print, to_print_overrides);
                                         break;
                                     }
                                 }
-                            }
+                            };
+
+                            // Now we must add this extrusion into the by_extruder map, once for each extruder that will print it.
+                            for (unsigned int extruder : printing_extruders)
+                                add_to_island(extruder, current_extrusions, entity_overrides);
+
+                            // A copy primed into this infill prints it as two parts instead (prime_into_infill_volume).
+                            if (has_primed_fills)
+                                if (const auto *primed_fills = const_cast<LayerTools&>(layer_tools).wiping_extrusions().primed_fills(
+                                        overrides_key, layer_to_print.original_object))
+                                    for (const WipingExtrusions::PrimedFill &primed_fill : *primed_fills) {
+                                        add_to_island(primed_fill.extruder, &primed_fill.primed, &primed_fill.primed_by);
+                                        if (! primed_fill.rest.empty())
+                                            add_to_island(correct_extruder_id, &primed_fill.rest, &primed_fill.rest_by);
+                                    }
                         };
 
                         const auto is_inner = [](const ExtrusionEntity *entity) { return is_inner_wall(*entity); };

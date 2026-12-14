@@ -585,6 +585,9 @@ bool Print::invalidate_state_by_config_options(const ConfigOptionResolver & /* n
             || opt_key == "wipe_tower_sparse_layers_combination"
             || opt_key == "flush_volumes_matrix"
             || opt_key == "prime_volume"
+            || opt_key == "prime_into_infill_volume"
+            || opt_key == "prime_into_infill_wall_gap"
+            || opt_key == "prime_into_infill_before_walls"
             || opt_key == "flush_into_infill"
             || opt_key == "flush_into_support"
             || opt_key == "belt_purge_tower_width"
@@ -3958,7 +3961,16 @@ void Print::process(long long *time_cost_with_cache, bool use_cache)
             m_tool_ordering.sort_and_build_data(*this, -1, false);
             if (m_tool_ordering.empty() || m_tool_ordering.last_extruder() == unsigned(-1))
                 throw Slic3r::SlicingError(L("The print is empty. The model is not printable with current print settings."));
-
+            const PrimeIntoInfillResult primed = this->plan_prime_into_infill(m_tool_ordering);
+            if (primed.short_of_volume > 0)
+                this->active_step_add_warning(
+                    PrintStateBase::WarningLevel::NON_CRITICAL,
+                    // TRN %1% and %2% are counts of filament changes.
+                    Slic3r::format(_u8L("Filament changes that found less to prime into than the set volume: %1% of %2%. "
+                                        "After them the new filament starts on a visible part. "
+                                        "Check the flush options of the objects; layers without sparse infill, such as the first ones, "
+                                        "have nothing to prime into."),
+                                   primed.short_of_volume, primed.filament_changes));
         }
         this->set_done(psWipeTower);
         if (m_pipeline_plugin_active) run_pipeline_hook(SlicingPipelineStepPlugin::psWipeTower, nullptr);
@@ -5577,6 +5589,53 @@ bool Print::enable_timelapse_print() const
     return m_config.timelapse_type.value == TimelapseType::tlSmooth;
 }
 
+
+// The purge of the old filament is left to change_filament_gcode (GCode::set_extruder()), as on every
+// print without a prime tower. The overrides marked here only decide what the new filament prints first:
+// GCode::process_layer() prints overridden extrusions ahead of everything else the filament prints.
+Print::PrimeIntoInfillResult Print::plan_prime_into_infill(ToolOrdering &tool_ordering, const PrintObject *object) const
+{
+    PrimeIntoInfillResult result;
+    const float prime_volume = float(m_config.prime_into_infill_volume.value);
+    // The same condition the settings page enables the option on: has_wipe_tower() can be false
+    // with the prime tower enabled, as in spiral vase mode.
+    if (prime_volume <= 0.f || this->has_belt_purge_tower() || (m_config.enable_prime_tower.value && ! m_config.belt_printer.value))
+        return result;
+
+    PrimeIntoInfill prime;
+    prime.wall_gap = m_config.prime_into_infill_wall_gap.value;
+    prime.object   = object;
+    // Printing by object prints each copy of the object on its own, with the same tool changes.
+    const int copies = object ? int(object->instances().size()) : 1;
+
+    unsigned int current_filament_id = tool_ordering.first_extruder();
+    for (LayerTools &layer_tools : tool_ordering.layer_tools()) {
+        // The first layer keeps its walls first.
+        const bool before_walls = m_config.prime_into_infill_before_walls.value && &layer_tools != &tool_ordering.layer_tools().front();
+        for (const unsigned int filament_id : layer_tools.extruders) {
+            if (filament_id == current_filament_id)
+                continue;
+            bool short_of_volume = false;
+            for (int copy = 0; copy < copies; ++copy) {
+                prime.copy         = object ? copy : -1;
+                prime.before_walls = false;
+                float left = layer_tools.wiping_extrusions().mark_wiping_extrusions(*this, current_filament_id, filament_id, prime_volume, &prime);
+                if (left > 0.f && before_walls) {
+                    prime.before_walls = true;
+                    left = layer_tools.wiping_extrusions().mark_wiping_extrusions(*this, current_filament_id, filament_id, left, &prime);
+                }
+                short_of_volume |= left > 0.f;
+            }
+            ++result.filament_changes;
+            result.short_of_volume += short_of_volume;
+            current_filament_id = filament_id;
+        }
+        // An overridable extrusion is not in layer_tools.extruders, so one left unmarked needs a filament
+        // unless its own prints on the layer.
+        layer_tools.wiping_extrusions().ensure_perimeters_infills_order(*this, true);
+    }
+    return result;
+}
 
 void Print::_make_wipe_tower()
 {

@@ -8874,13 +8874,48 @@ void PrintConfigDef::init_fff_params()
     def = this->add("flush_into_infill", coBool);
     def->category = L("Flush options");
     def->label = L("Flush into objects' infill");
-    def->tooltip = L("Purging after filament change will be done inside objects\' infills. This may lower the amount of waste and decrease the print time. If the walls are printed with transparent filament, the mixed color infill will be visible. It will not take effect unless the prime tower is enabled.");
+    def->tooltip = L("Purging after filament change will be done inside objects\' infills. This may lower the amount of waste and decrease the print time. If the walls are printed with transparent filament, the mixed color infill will be visible. It will not take effect unless the prime tower is enabled or priming into infill without a prime tower is set.");
+    def->set_default_value(new ConfigOptionBool(false));
+
+    def = this->add("prime_into_infill_volume", coFloat);
+    def->category = L("Flush options");
+    def->label = L("Prime into infill without a prime tower");
+    def->tooltip = L("With the prime tower disabled, print at least this volume inside the objects selected by the flush options "
+                     "right after a filament change, before the new filament prints anything visible. "
+                     "Use it on printers that purge the old color elsewhere, such as a purge chute: "
+                     "the purge itself is not changed, this only gives the first extrusion after the change a hidden place to land. "
+                     "The rest of an infill island is printed by its own filament when that filament prints on the layer.\n\n"
+                     "0 disables this.");
+    def->sidetext = L(u8"mm³");	// cubic millimeters, CIS languages need translation
+    def->min = 0;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(0.));
+
+    def = this->add("prime_into_infill_wall_gap", coFloat);
+    def->category = L("Flush options");
+    def->label = L("Wall gap of infill primed into");
+    def->tooltip = L("Keep the sparse infill printed by another filament while priming into infill this far from the walls, "
+                     "so that its color does not show through them. "
+                     "The trimmed ends of the infill lines are not printed, which leaves that infill unattached to the walls.\n\n"
+                     "0 disables this.");
+    def->sidetext = L("mm");	// millimeters, CIS languages need translation
+    def->min = 0;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(0.));
+
+    def = this->add("prime_into_infill_before_walls", coBool);
+    def->category = L("Flush options");
+    def->label = L("Prime into infill before walls");
+    def->tooltip = L("While priming into infill, when no infill has its walls printed yet, print infill ahead of its walls instead. "
+                     "This covers a filament change at the start of a layer, at the cost of the infill-first artifacts on that infill. "
+                     "The first layer always prints its walls first.");
+    def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionBool(false));
 
     def = this->add("flush_into_support", coBool);
     def->category = L("Flush options");
     def->label = L("Flush into objects' support");
-    def->tooltip = L("Purging after filament change will be done inside objects\' support. This may lower the amount of waste and decrease the print time. It will not take effect unless a prime tower is enabled.");
+    def->tooltip = L("Purging after filament change will be done inside objects\' support. This may lower the amount of waste and decrease the print time. It will not take effect unless the prime tower is enabled or priming into infill without a prime tower is set.");
     def->set_default_value(new ConfigOptionBool(true));
 
     def = this->add("flush_into_objects", coBool);
@@ -8888,7 +8923,7 @@ void PrintConfigDef::init_fff_params()
     def->label = L("Flush into this object");
     def->tooltip = L("This object will be used to purge the nozzle after a filament change to save filament and decrease the print time. "
         "Colors of the objects will be mixed as a result. "
-        "It will not take effect unless the prime tower is enabled.");
+        "It will not take effect unless the prime tower is enabled or priming into infill without a prime tower is set.");
     def->set_default_value(new ConfigOptionBool(false));
 
     // Internal marker (not shown in any settings tab): identifies the auto-generated
